@@ -465,7 +465,7 @@ th{
 <input
   class="input"
   id="dataCol"
-  value="C"
+  placeholder="自动识别，可输入列字母覆盖"
 >
 
 <div id="factoryBox">
@@ -1141,11 +1141,11 @@ function modeUI(){
   ){
 
     $('dataCol').value =
-      'C';
+      '';
 
 
     $('modeHint').textContent =
-      '单模申请表：默认读取 C 列完整内容。先提取编号匹配，再用完整文本兜底。';
+      '单模申请表：自动读取“治具编码”和“治具名称+型号”。编码为空时检查名称右侧的编码；旧格式默认读取 C 列。';
 
   }
 
@@ -3225,6 +3225,28 @@ function autoFactory(
    Excel提取
 ========================================================= */
 
+function singleLayout(rows){
+  for(let r = 0; r < Math.min(rows.length, 30); r++){
+    const headers = (rows[r] || []).map(canonText);
+    const name = headers.indexOf(canonText('治具名称+型号'));
+    const code = headers.indexOf('治具编码');
+    if(name >= 0 && code >= 0){
+      return {header:r, name, code};
+    }
+  }
+  return null;
+}
+
+// 缩写末号沿用起号的高位，例如 00220~0239 与 00220~00239。
+function rangeKey(code){
+  const parts = code.match(/^([A-Z][A-Z0-9]*?[A-Z])?(\d+)~(?:([A-Z][A-Z0-9]*?[A-Z]))?(\d+)$/);
+  if(!parts) return code;
+  const [, prefix = '', start, endPrefix, end] = parts;
+  if(endPrefix && endPrefix !== prefix) return code;
+  const fullEnd = endPrefix ? end : start.slice(0, Math.max(0, start.length - end.length)) + end;
+  return prefix + start + '~' + prefix + fullEnd;
+}
+
 function extract(){
 
   if(
@@ -3434,10 +3456,9 @@ function extract(){
   }
 
 
-  const dataColumn =
-    colIdx(
-      $('dataCol').value
-    );
+  const autoSingle = mode === 'single' && !$('dataCol').value.trim();
+  const layout = autoSingle ? singleLayout(rows) : null;
+  const dataColumn = autoSingle ? colIdx('C') : colIdx($('dataCol').value);
 
 
   if(
@@ -3453,7 +3474,7 @@ function extract(){
 
 
   for(
-    let r = start;
+    let r = layout ? Math.max(start, layout.header + 1) : start;
     r < rows.length;
     r++
   ){
@@ -3668,6 +3689,19 @@ function extract(){
         .trim();
     }
 
+    else if(layout){
+      name = String(row[layout.name] || '').trim();
+      rawCode = String(row[layout.code] || '').trim();
+      if(!extractExcelCode(rawCode)){
+        const combined = String(row[layout.name + 1] || '').trim();
+        const prefix = name && combined.endsWith(name)
+          ? combined.slice(0, combined.length - name.length).trim()
+          : '';
+        rawCode = extractExcelCode(prefix);
+      }
+      display = [rawCode, name].filter(Boolean).join(' ');
+      if(!display) continue;
+    }
     else{
 
       display =
@@ -3758,8 +3792,8 @@ function extract(){
           display
         ),
 
-      codeCanon
-
+      codeCanon,
+      singleLayout: Boolean(layout)
     };
 
 
@@ -3844,6 +3878,9 @@ function codeMatches(
   }
 
 
+  if(excelItem.singleLayout){
+    return rangeKey(excelItem.codeCanon) === rangeKey(folder.codeCanon);
+  }
   /*
    * 第一层：
    * 完全一致
@@ -3939,7 +3976,7 @@ function compare(){
 
 
     if(
-      !folders.length
+      !S.sets.length
     ){
 
       throw Error(
@@ -4033,6 +4070,9 @@ function compare(){
                 }
 
 
+                if(excel.singleLayout){
+                  return !excel.codeCanon && folder.textCanon === canonText(excel.name);
+                }
                 if(
                   folder.textCanon
                   ===
@@ -4308,6 +4348,8 @@ function getExcelCodeProtection(
 
 
     if(
+      codeMatches(excel, {codeCanon:folderCode})
+      ||
       folderCode ===
       excelCode
 
