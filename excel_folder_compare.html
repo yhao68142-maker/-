@@ -4021,6 +4021,36 @@ function comparePackage(expected){
   updateMoveButton();
 }
 
+function attachRequestDetails(items, rows, factoryOverride){
+  const fields = {
+    factory:['厂区','工厂','公司代码（厂区）','工厂代码','厂区代码','FACTORY'],
+    requester:['需求人','申请人','需求人姓名','申请人姓名','请购人','申请人员','需求人员','发起人'],
+    model:['使用机种名称','机种名称','适用机种','机种'],
+    quantity:['申请数量','需求数量','请购数量','数量']
+  };
+  const headerRows = rows.slice(0,Math.min(30,(items[0]?.row ?? 31) - 1))
+    .map(row => (row || []).map(canonText));
+  const columns = {};
+  for(const [field,aliases] of Object.entries(fields)){
+    for(const alias of aliases){
+      for(const header of headerRows){
+        const col = header?.indexOf(canonText(alias)) ?? -1;
+        if(col >= 0){ columns[field] = col; break; }
+      }
+      if(columns[field] !== undefined) break;
+    }
+  }
+  if(factoryOverride >= 0) columns.factory = factoryOverride;
+  const factories = {'1000':'苏州','2000':'铜陵','5000':'泰国'};
+  for(const item of items){
+    const row = rows[item.row - 1] || [];
+    for(const field of Object.keys(fields)){
+      item[field] = String(row[columns[field]] ?? '').trim();
+    }
+    if(Object.hasOwn(factories,item.factory)) item.factory = factories[item.factory] + '（' + item.factory + '）';
+  }
+}
+
 function compare(){
 
   try{
@@ -4028,6 +4058,8 @@ function compare(){
     const expected =
       extract();
 
+
+    attachRequestDetails(expected, S.book[Number($('sheetSel').value)].rows, colIdx($('factoryCol').value));
 
     if($('mode').value === 'auto'){
       if(!S.sets.length) throw Error('请先选择发包文件或文件夹。');
@@ -4851,35 +4883,11 @@ function renderResult(
       result.missing;
 
 
-    headers = [
-
-      'Excel行',
-
-      '设计负责人',
-
-      '提取编号',
-
-      '缺少项'
-
+    headers = ['Excel行','厂区','需求人','缺少项','数量','使用机种','提取编号','设计负责人'];
+    getter = item => [
+      item.row, item.factory || '—', item.requester || '—', item.display,
+      item.quantity || '—', item.model || '—', item.codeCanon || '未识别', item.owner || '—'
     ];
-
-
-    getter =
-      item => [
-
-        item.row,
-
-        item.owner
-        ||
-        '—',
-
-        item.codeCanon
-        ||
-        '未识别',
-
-        item.display
-
-      ];
   }
 
 
@@ -5397,7 +5405,7 @@ function exportCSV(){
       '设计负责人',
       '提取编号',
       '内容',
-      '匹配/保护信息'
+      '匹配/保护信息','厂区','需求人','数量','使用机种'
     ]
 
   ];
@@ -5424,7 +5432,7 @@ function exportCSV(){
 
       item.display,
 
-      ''
+      '', item.factory, item.requester, item.quantity, item.model
 
     ]);
   }
@@ -5465,7 +5473,7 @@ function exportCSV(){
 
         :
 
-        item.extraReason
+        item.extraReason, '', '', '', ''
 
     ]);
   }
@@ -5494,7 +5502,7 @@ function exportCSV(){
 
       item.match
       ||
-      '未匹配'
+      '未匹配', item.factory, item.requester, item.quantity, item.model
 
     ]);
   }
