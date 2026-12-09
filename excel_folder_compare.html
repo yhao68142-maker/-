@@ -601,7 +601,7 @@ th{
   <b>拖入发包文件或文件夹</b>
 
   <div class="hint">
-    根目录本身不参与比对
+    自动模式以 Excel 为基准，只核对根目录下的一级文件夹。兼容模式无法读取空文件夹。
   </div>
 
 </div>
@@ -1147,7 +1147,7 @@ function modeUI(){
     $('startRow').value = '1';
     $('dataCol').classList.add('hidden');
     $('colLabel').classList.add('hidden');
-    $('modeHint').textContent = '按内容查找编码＋名称列，核对文件名及文件夹名。没有厂区列时读取全部数据。';
+    $('modeHint').textContent = '按内容查找编码＋名称列，核对发包根目录下的一级文件夹。没有厂区列时读取全部数据。';
     if(S.book) chooseAutoSheet();
     resetResult();
     S.result = null;
@@ -2390,7 +2390,7 @@ async function readTree(
 function addFiles(files){
   addSet('发包文件', Array.from(files, file => ({
     name:file.name, path:file.name, kind:'file'
-  })));
+  })), null, false, true);
 }
 $('pickFiles').addEventListener('click', () => $('looseFiles').click());
 $('looseFiles').addEventListener('change', event => {
@@ -2402,7 +2402,8 @@ function addSet(
   name,
   dirs,
   handle = null,
-  write = false
+  write = false,
+  looseFiles = false
 ){
 
   S.sets.push({
@@ -2413,6 +2414,7 @@ function addSet(
     name,
 
     dirs,
+    looseFiles,
 
     handle,
 
@@ -3264,12 +3266,19 @@ function autoItems(sheet,start,prefixes){
   const factory = $('factoryOn').checked
     ? ($('factoryCol').value.trim() ? colIdx($('factoryCol').value) : autoFactory(sheet.rows)) : -1;
   const items = [];
+  const nameHeader = findHeader(sheet.rows,['治具名称','治工具名称','名称说明']);
+  const codedRows = sheet.rows.map((row,i) => codedText(row?.[col]) ? i : -1).filter(i => i >= 0);
+  const first = codedRows[0], last = codedRows[codedRows.length - 1];
   sheet.rows.forEach((row,i) => {
     if(i < start || !row || (factory >= 0 && !selectedFactory(row[factory]))) return;
     const display = String(row[col] ?? '').trim();
     const parsed = codedText(display);
-    if(!parsed || (prefixes.length && !prefixes.includes(parsed.code[0]))) return;
-    items.push({row:i+1, display, name:parsed.name, rawCode:parsed.code, codeCanon:parsed.code, textCanon:canonText(display)});
+    if(!display) return;
+    const nameOnly = nameHeader && i > nameHeader.row && canonText(row[nameHeader.col]) === canonText(display);
+    if(!parsed && !nameOnly && !(i > first && i < last)) return;
+    const code = parsed?.code || '';
+    if(code && prefixes.length && !prefixes.includes(code[0])) return;
+    items.push({row:i+1, display, name:parsed?.name || display, rawCode:code, codeCanon:code, textCanon:canonText(display)});
   });
   $('modeHint').textContent = '已识别「' + sheet.name + '」' + colName(col) + ' 列（编码＋名称），当前纳入 ' + items.length + ' 行。';
   if(!items.length) throw Error('当前筛选范围内没有编码项。');
@@ -3974,39 +3983,31 @@ function codeMatches(
 ========================================================= */
 
 function comparePackage(expected){
-  const byCode = new Map();
-  const byName = new Map();
+  const groups = new Map();
   for(const item of expected){
-    const key = rangeKey(item.codeCanon);
-    if(!byCode.has(key)) byCode.set(key,[]);
-    byCode.get(key).push(item);
-    const name = canonText(item.name);
-    if(!byName.has(name)) byName.set(name,new Set());
-    byName.get(name).add(key);
+    const key = item.codeCanon ? 'code:' + rangeKey(item.codeCanon) : 'name:' + canonText(item.name);
+    if(!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(item);
   }
   const folders = [], extras = [], matchedFolders = [];
   for(const root of S.sets){
     for(const entry of root.dirs){
-      const base = entry.kind === 'file' ? entry.name.replace(/\.[a-z0-9]{1,10}$/i,'') : entry.name;
+      if(!root.looseFiles && (entry.kind === 'file' || entry.path.includes('/'))) continue;
+      const base = root.looseFiles ? entry.name.replace(/\.[a-z0-9]{1,10}$/i,'') : entry.name;
       const parsed = codedText(base);
       const textCanon = canonText(base);
-      const nameCodes = byName.get(textCanon);
-      const code = parsed ? rangeKey(parsed.code) : nameCodes?.size === 1 ? [...nameCodes][0] : '';
-      if(!parsed && !nameCodes){
-        const insideCodedFolder = entry.path.split('/').slice(0,-1).some(part => codedText(part));
-        if(entry.kind !== 'file' || insideCodedFolder) continue;
-      }
       const record = {...entry, root, textCanon, codeCanon:parsed?.code || ''};
       folders.push(record);
-      const matches = byCode.get(code);
-      if(matches){
+      const key = parsed ? 'code:' + rangeKey(parsed.code) : 'name:' + textCanon;
+      const matches = groups.get(key);
+      const item = matches?.find(row => !row.match &&
+        canonText(row.name) === canonText(parsed?.name || base)) || matches?.find(row => !row.match);
+      if(item){
+        item.match = entry.path;
+        item.matchType = parsed ? '编号匹配' : '无编码，名称匹配';
         matchedFolders.push(record);
-        for(const item of matches){
-          item.match = item.match ? item.match + '\n' + entry.path : entry.path;
-          item.matchType = parsed ? '编号匹配' : '名称匹配';
-        }
       }else{
-        record.extraReason = parsed ? '表中没有该编码范围' : nameCodes ? '名称对应多个编码，需核对' : '表中没有对应文件名';
+        record.extraReason = matches ? '相同项目的数量超过 Excel 需求行数' : '当前 Excel 清单中没有对应项';
         extras.push(record);
       }
     }
