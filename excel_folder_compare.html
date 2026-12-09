@@ -4521,7 +4521,14 @@ function isProtectedByExcelCode(
 ========================================================= */
 
 function getSafeMovableExtras(){
-  if(S.result?.auto) return [];
+  if(S.result?.auto){
+    const keys = new Set(S.result.expected.map(item => item.codeCanon
+      ? 'code:' + rangeKey(item.codeCanon) : 'name:' + item.textCanon));
+    return S.result.extras.filter(item => item.kind === 'directory' &&
+      item.root.write && item.root.handle && item.handle && item.parentHandle &&
+      !item.path.includes('/') && !keys.has(item.codeCanon
+        ? 'code:' + rangeKey(item.codeCanon) : 'name:' + item.textCanon));
+  }
 
   if(
     !S.result
@@ -4676,8 +4683,11 @@ function getSafeMovableExtras(){
 
 function updateMoveButton(){
   if(S.result?.auto){
-    $('move').disabled = true;
-    $('moveHint').textContent = '自动识别模式仅核对文件和目录名称，可导出结果。';
+    const count = getSafeMovableExtras().length;
+    $('move').disabled = !count || transferring;
+    $('move').textContent = '移到桌面文件夹（' + count + '）';
+    $('moveHint').textContent = count ? '选择桌面后将创建带时间的目录，移入可整理的多余文件夹。'
+      : '没有可转移的文件夹。只读目录可通过「系统选择器（可整理）」重新选择并比对。';
     return;
   }
 
@@ -5260,6 +5270,15 @@ function renderResult(
     '';
 
 
+  if(tab === 'extras' && result.auto){
+    const transfer = document.createElement('button');
+    transfer.className = 'btn blue';
+    const count = getSafeMovableExtras().length;
+    transfer.textContent = '移到桌面文件夹（' + count + '）';
+    transfer.disabled = !count || transferring;
+    transfer.addEventListener('click', moveExtras);
+    $('result').appendChild(transfer);
+  }
   $('result')
     .appendChild(
       wrapper
@@ -5761,7 +5780,96 @@ function finalSafetyCheck(
    整理
 ========================================================= */
 
+let transferring = false;
+
+async function unusedDirectory(parent, base){
+  for(let n = 1; ; n++){
+    const name = n === 1 ? base : base + '_' + n;
+    try{
+      await parent.getDirectoryHandle(name);
+    }catch(error){
+      if(error.name === 'TypeMismatchError') continue;
+      if(error.name !== 'NotFoundError') throw error;
+      return parent.getDirectoryHandle(name,{create:true});
+    }
+  }
+}
+
+// 逐层检查相同条目、文件大小及内容，确保空目录也已复制。
+async function verifyDirectory(source,target){
+  const remaining = new Set();
+  for await(const name of target.keys()) remaining.add(name);
+  for await(const [name,entry] of source.entries()){
+    if(!remaining.delete(name)) throw Error('复制核对缺少条目：' + name);
+    if(entry.kind === 'directory'){
+      await verifyDirectory(entry,await target.getDirectoryHandle(name));
+      continue;
+    }
+    const original = await entry.getFile();
+    const copy = await (await target.getFileHandle(name)).getFile();
+    if(original.size !== copy.size) throw Error('文件大小不一致：' + name);
+    const chunk = 1024 * 1024;
+    for(let pos = 0; pos < original.size; pos += chunk){
+      const a = new Uint8Array(await original.slice(pos,pos+chunk).arrayBuffer());
+      const b = new Uint8Array(await copy.slice(pos,pos+chunk).arrayBuffer());
+      if(!a.every((v,i) => v === b[i])) throw Error('文件内容不一致：' + name);
+    }
+  }
+  if(remaining.size) throw Error('复制期间目录内容发生变化');
+}
+
+async function transferDesktop(){
+  if(transferring) return;
+  const result = S.result;
+  const items = getSafeMovableExtras();
+  if(!items.length) return;
+  let dest, moved = 0;
+  const failures = [];
+  transferring = true;
+  try{
+    const desktop = await window.showDirectoryPicker({id:'fixture-desktop',startIn:'desktop',mode:'readwrite'});
+    for(const root of new Set(items.map(item => item.root.handle))){
+      if(await root.resolve(desktop) !== null) throw Error('请选择发包根目录以外的桌面位置。');
+    }
+    const base = '_比对多余文件_' + stamp();
+    if(result !== S.result || !confirm('将在「' + desktop.name + '」新建 ' + base +
+      '，移出以下 ' + items.length + ' 个文件夹：\n\n' + items.map(i=>i.root.name + '/' + i.path).join('\n'))) return;
+    dest = await unusedDirectory(desktop,base);
+    for(const item of items){
+      try{
+        if(S.result !== result) throw Error('比对条件已更改');
+        const source = await item.parentHandle.getDirectoryHandle(item.name);
+        if(!await source.isSameEntry(item.handle)) throw Error('源目录已变化');
+        const target = await unusedDirectory(dest,item.name);
+        await copyDirectory(source,target);
+        await verifyDirectory(source,target);
+        const current = await item.parentHandle.getDirectoryHandle(item.name);
+        if(S.result !== result || !await current.isSameEntry(source)) throw Error('源目录或比对结果已变化');
+        await item.parentHandle.removeEntry(item.name,{recursive:true});
+        moved++;
+      }catch(error){
+        failures.push(item.path + '：' + error.message);
+      }
+    }
+    alert('目标：' + desktop.name + '/' + dest.name + '\n已移出 ' + moved +
+      ' 个，失败 ' + failures.length + ' 个。' +
+      (failures.length ? '\n失败项请核对两端目录：\n' + failures.join('\n') : ''));
+  }catch(error){
+    if(error.name !== 'AbortError') alert(error.message);
+  }finally{
+    transferring = false;
+    if(dest){
+      S.result = null;
+      S.sets = [];
+      renderSets();
+      resetResult();
+      $('folderStatus').textContent = '转移结束，请重新选择发包目录并比对。';
+    }
+  }
+}
+
 async function moveExtras(){
+  if(S.result?.auto) return transferDesktop();
 
   if(
     !S.result
@@ -6132,6 +6240,12 @@ $('move')
 /* =========================================================
    初始化
 ========================================================= */
+
+for(const control of document.querySelectorAll('#sheetSel,#startRow,#factoryOn,#factoryCol,.factory,#prefixes')){
+  control.addEventListener('input', () => {
+    if(S.result?.auto){ S.result = null; resetResult(); }
+  });
+}
 
 modeUI();
 
