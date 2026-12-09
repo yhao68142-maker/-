@@ -768,8 +768,10 @@ th{
   发包清单
 </button>
 
+<button type="button" class="btn blue" id="desktopTransfer" disabled>移到桌面文件夹</button>
 </div>
 
+<div class="hint" id="desktopStatus" aria-live="polite">请先加载 Excel 和发包目录并比对。</div>
 <div id="result">
 
 <div
@@ -4681,7 +4683,26 @@ function getSafeMovableExtras(){
    整理按钮
 ========================================================= */
 
+function syncDesktopControl(result){
+  const count = result?.auto ? getSafeMovableExtras().length : 0;
+  const control = $('desktopTransfer');
+  control.disabled = !count || transferring;
+  control.textContent = count ? '移到桌面文件夹（' + count + '）' : '移到桌面文件夹';
+  let status = '请先加载 Excel 和发包目录并比对。';
+  if(result){
+    if(!result.auto) status = '请使用「自动查找编码＋名称列」模式比对后转移。';
+    else if(transferring) status = '正在转移，请等待结果。';
+    else if(count) status = '可转移 ' + count + ' 个多余文件夹，点击按钮选择桌面。';
+    else if(!result.extras.length) status = '当前发包目录没有多余项。';
+    else if(result.extras.some(item => !item.root.write)) status = '当前含只读项目。请用「系统选择器（可整理）」加载发包目录并重新比对。';
+    else status = '当前多余项均受保护或为单独文件，可在「多余项」中查看。';
+  }
+  $('desktopStatus').textContent = status;
+}
+$('desktopTransfer').addEventListener('click', transferDesktop);
+
 function updateMoveButton(){
+  syncDesktopControl(S.result);
   if(S.result?.auto){
     const count = getSafeMovableExtras().length;
     $('move').disabled = !count || transferring;
@@ -5270,15 +5291,6 @@ function renderResult(
     '';
 
 
-  if(tab === 'extras' && result.auto){
-    const transfer = document.createElement('button');
-    transfer.className = 'btn blue';
-    const count = getSafeMovableExtras().length;
-    transfer.textContent = '移到桌面文件夹（' + count + '）';
-    transfer.disabled = !count || transferring;
-    transfer.addEventListener('click', moveExtras);
-    $('result').appendChild(transfer);
-  }
   $('result')
     .appendChild(
       wrapper
@@ -5320,6 +5332,7 @@ document
 ========================================================= */
 
 function resetResult(){
+  syncDesktopControl(null);
 
   $('mExpected').textContent =
     '0';
@@ -5826,6 +5839,7 @@ async function transferDesktop(){
   let dest, moved = 0;
   const failures = [];
   transferring = true;
+  updateMoveButton();
   try{
     const desktop = await window.showDirectoryPicker({id:'fixture-desktop',startIn:'desktop',mode:'readwrite'});
     for(const root of new Set(items.map(item => item.root.handle))){
@@ -5858,6 +5872,7 @@ async function transferDesktop(){
     if(error.name !== 'AbortError') alert(error.message);
   }finally{
     transferring = false;
+    updateMoveButton();
     if(dest){
       S.result = null;
       S.sets = [];
